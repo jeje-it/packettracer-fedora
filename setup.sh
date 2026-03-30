@@ -42,10 +42,16 @@ install_deps() {
     if is_atomic; then
         echo -e "${Yellow}${Bold}Detected Fedora Atomic / Bazzite — using rpm-ostree${Color_Off}"
         sudo ostree config set core.min-free-space-percent 0
-        sudo rpm-ostree install --idempotent -y $packages
+        local ostree_output
+        ostree_output=$(sudo rpm-ostree install --idempotent -y $packages 2>&1)
         sudo ostree config set core.min-free-space-percent 3
-        NEEDS_REBOOT=true
-        echo -e "\n${Yellow}${Bold}⚠ Dependencies staged via rpm-ostree — a reboot will be required.${Color_Off}"
+        echo "$ostree_output"
+        if echo "$ostree_output" | grep -q "^Added:"; then
+            NEEDS_REBOOT=true
+            echo -e "\n${Yellow}${Bold}⚠ Dependencies staged — a reboot will be required.${Color_Off}"
+        else
+            echo -e "${Green}All dependencies already active — no reboot needed.${Color_Off}"
+        fi
     else
         echo -e "${Green}Detected standard Fedora — using dnf${Color_Off}"
         sudo dnf install -y $packages
@@ -86,25 +92,32 @@ install() {
     tar -xf "$tmpdir/control.tar.xz" --directory="$tmpdir"
     tar -xf "$tmpdir/data.tar.xz"    --directory="$tmpdir"
 
-    sudo cp -r "$tmpdir/opt" /
+    # /opt is a symlink on Bazzite (OSTree) — copy contents, not the directory itself
+    sudo cp -r "$tmpdir/opt/pt" /opt/
     mkdir -p "/home/$user_name/.local/share/applications"
     create_launcher
 
-    sudo bash "$tmpdir/postinst" 2>/dev/null || true
-    sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop 2>/dev/null || true
-    sudo update-mime-database /usr/share/mime   2>/dev/null || true
-    sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true
+    # Run postinst non-interactively (answer "1" = activate this version)
+    echo "1" | sudo bash "$tmpdir/postinst" 2>/dev/null || true
 
-    if [ "$NEEDS_REBOOT" = false ]; then
-        /usr/local/bin/packettracer --pt-activate || true
-    fi
+    # Fix Exec= to use our wrapper launcher
+    sudo sed -i "s|Exec=.*packettracer|Exec=/usr/local/bin/packettracer|g" \
+        /usr/share/applications/cisco-pt9.desktop 2>/dev/null || true
+    sudo sed -i "s|Exec=.*packettracer|Exec=/usr/local/bin/packettracer|g" \
+        /usr/share/applications/cisco-pt9sa.desktop 2>/dev/null || true
+
+    # Hide PTSA from launcher (keep it for .pkt file associations)
+    echo "NoDisplay=true" | sudo tee -a \
+        /usr/share/applications/cisco-pt9sa.desktop > /dev/null 2>&1 || true
+
+    sudo update-desktop-database /usr/share/applications 2>/dev/null || true
+    sudo update-mime-database /usr/share/mime            2>/dev/null || true
+    sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true
 
     echo -e "\n${Green}${Bold}✓ Cisco Packet Tracer installed successfully!${Color_Off}"
 
     if [ "$NEEDS_REBOOT" = true ]; then
         echo -e "\n${Yellow}${Bold}⚠ A reboot is required to apply rpm-ostree changes.${Color_Off}"
-        echo -e "After reboot, activate your license with:"
-        echo -e "  ${Bold}packettracer --pt-activate${Color_Off}"
         echo -e "Then launch with:"
         echo -e "  ${Bold}packettracer${Color_Off}\n"
         read -rp "Reboot now? [y/N] " choice
@@ -135,8 +148,8 @@ install_old_pt() {
     tar -xf "$tmpdir/control.tar.xz" --directory="$tmpdir"
     tar -xf "$tmpdir/data.tar.xz"    --directory="$tmpdir"
 
-    sudo cp -r "$tmpdir/usr" / 2>/dev/null || true
-    sudo cp -r "$tmpdir/opt" /
+    sudo cp -r "$tmpdir/usr/." /usr/ 2>/dev/null || true
+    sudo cp -r "$tmpdir/opt/pt" /opt/
 
     sudo sed -i 's/sudo xdg-mime/sudo -u $SUDO_USER xdg-mime/'                               "$tmpdir/postinst"
     sudo sed -i 's/sudo gtk-update-icon-cache --force/sudo gtk-update-icon-cache -t --force/' "$tmpdir/postinst"
@@ -156,7 +169,8 @@ uninstall() {
             /usr/local/share/applications/CiscoPacketTracer*.desktop \
             "/home/$user_name/.local/share/applications/CiscoPacketTracer*.desktop" \
             "/home/$user_name/.local/share/mime/packages/cisco-pk*.xml"
-        sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop 2>/dev/null || true
+        sudo rm -f /usr/share/applications/cisco-pt*.desktop
+        sudo update-desktop-database /usr/share/applications 2>/dev/null || true
         sudo update-mime-database /usr/share/mime   2>/dev/null || true
         sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true
         sudo rm -f /usr/local/bin/packettracer
