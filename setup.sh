@@ -100,16 +100,24 @@ install() {
     # Run postinst non-interactively (answer "1" = activate this version)
     echo "1" | sudo bash "$tmpdir/postinst" 2>/dev/null || true
 
-    # Fix Exec= to use our wrapper launcher
-    sudo sed -i "s|Exec=.*packettracer|Exec=/usr/local/bin/packettracer|g" \
-        /usr/share/applications/cisco-pt9.desktop 2>/dev/null || true
-    sudo sed -i "s|Exec=.*packettracer|Exec=/usr/local/bin/packettracer|g" \
-        /usr/share/applications/cisco-pt9sa.desktop 2>/dev/null || true
+    # Fix Exec= in all .desktop files regardless of where postinst wrote them
+    # (Atomic/Bazzite → ~/.local/share/applications/, standard Fedora → /usr/share/applications/)
+    local desktop_dirs=(
+        "/home/$user_name/.local/share/applications"
+        "/usr/share/applications"
+    )
+    for dir in "${desktop_dirs[@]}"; do
+        find "$dir" \( -name "CiscoPacketTracer*.desktop" -o -name "cisco-pt*.desktop" \) \
+            2>/dev/null | while read -r f; do
+            sed -i "s|Exec=[^ ]*packettracer[^ ]*|Exec=/usr/local/bin/packettracer|g" "$f" 2>/dev/null || true
+            # Hide PTSA companion entry from app menu (keep it for MIME associations)
+            if [[ "$f" == *[Pp]tsa* ]] || [[ "$f" == *pt9sa* ]]; then
+                grep -q "^NoDisplay=" "$f" || echo "NoDisplay=true" >> "$f"
+            fi
+        done
+    done
 
-    # Hide PTSA from launcher (keep it for .pkt file associations)
-    echo "NoDisplay=true" | sudo tee -a \
-        /usr/share/applications/cisco-pt9sa.desktop > /dev/null 2>&1 || true
-
+    update-desktop-database "/home/$user_name/.local/share/applications" 2>/dev/null || true
     sudo update-desktop-database /usr/share/applications 2>/dev/null || true
     sudo update-mime-database /usr/share/mime            2>/dev/null || true
     sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true

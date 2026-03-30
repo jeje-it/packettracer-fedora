@@ -28,10 +28,6 @@ On immutable systems (Bazzite, Silverblue, Kinoite), the script automatically:
 - Creates a launcher with `APPIMAGE_EXTRACT_AND_RUN=1` to avoid FUSE mount issues on Wayland
 - Prompts for a reboot after staging dependencies (required by rpm-ostree)
 
-> [!NOTE]
-> After reboot on Atomic systems, run `packettracer --pt-activate` once
-> to activate your license before launching.
-
 ## Install
 
 1. Download the Packet Tracer `.deb` from [Cisco NetAcad](https://www.netacad.com/portal/resources/packet-tracer)
@@ -55,6 +51,20 @@ chmod +x setup.sh
 | `-d <path>` | Specify the directory containing the `.deb` |
 | `--uninstall` | Uninstall Cisco Packet Tracer |
 | `-h` / `--help` | Show help message |
+
+## Known issues
+
+### Login via external browser doesn't open (Bazzite / Wayland)
+
+On Bazzite and other Wayland-based Atomic systems, Packet Tracer may fail
+to open the system browser for the Cisco NetAcad login flow.
+
+**Workaround:** use the built-in browser instead:
+
+1. On the login screen, click **Advanced Settings**
+2. In **Preferences → Miscellaneous → Login Settings**, check
+   **"Use internal web browser for Cisco Networking Academy login"**
+3. Log in with your Cisco NetAcad or Skills for All credentials
 
 ## Credits
 
