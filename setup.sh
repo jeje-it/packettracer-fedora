@@ -1,122 +1,233 @@
 #!/bin/bash
 
 set -euo pipefail
+
+# ─── Colors ───────────────────────────────────────────────────────────────────
 Red="\033[0;31m"
 Bold="\033[1m"
 Color_Off="\033[0m"
 Cyan="\033[0;36m"
 Green="\033[0;32m"
+Yellow="\033[0;33m"
+
+# ─── Variables ────────────────────────────────────────────────────────────────
 user_name=$(who | cut -d ' ' -f 1 | head -1)
 installer_search_path="/home/$user_name"
+selected_installer=""
+NEEDS_REBOOT=false
+
 USAGE_MESSAGE="Usage: $0 [OPTIONS]... [DIRECTORY]...
-Install Cisco Packet Tracer latest version on Fedora Linux using
-.deb provided by Cisco. To download the installer, access this link:
-<https://www.netacad.com/portal/resources/packet-tracer>
+Install Cisco Packet Tracer on Fedora Linux (including Bazzite/Atomic)
+using the official .deb provided by Cisco.
 
- -d, --directory         Directory where is the installer
- -h, --help              Show this help message and exit
- --uninstall             Uninstall Cisco Packet Tracer
-"
-install () {
-  echo "Extracting files"
-  echo "Installing dependencies"
-  sudo dnf -y install binutils fuse fuse-libs qt5-qttools
-  ! test -d /home/$user_name/.local/share/applications && sudo mkdir /home/$user_name/.local/share/applications
-  mkdir packettracer
-  ar -x $selected_installer --output=packettracer
-  tar -xvf packettracer/control.tar.xz --directory=packettracer
-  tar -xvf packettracer/data.tar.xz --directory=packettracer 
-  sudo cp -r packettracer/opt /
-  ! test -d /usr/local/bin && sudo mkdir /usr/local/bin
-  sudo ln -sf /opt/pt/packettracer.AppImage /usr/local/bin/packettracer
-  /usr/local/bin/packettracer --pt-activate
-  sudo ./packettracer/postinst
-  sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop
-  sudo update-mime-database /usr/share/mime
-  sudo gtk-update-icon-cache -t --force /usr/share/icons
-  sudo rm -rf packettracer
-  exit
+Download the installer from:
+  https://www.netacad.com/portal/resources/packet-tracer
+  https://skillsforall.com/resources/lab-downloads (login required)
+
+Options:
+  -d, --directory   Directory to search for the installer
+  -h, --help        Show this help message and exit
+  --uninstall       Uninstall Cisco Packet Tracer"
+
+# ─── Detect Atomic/Bazzite (rpm-ostree) vs standard Fedora (dnf) ─────────────
+is_atomic() {
+    command -v rpm-ostree &>/dev/null && [ -f /run/ostree-booted ]
 }
 
-uninstall () {
-    if [ -e /opt/pt ]; then
-      echo "Uninstalling Cisco Packet Tracer."
-      /usr/local/bin/packettracer --pt-deactivate
-      sudo rm -rf /opt/pt /usr/local/share/applications/CiscoPacketTracer*.desktop /home/$user_name/.local/share/applications/CiscoPacketTracer*.desktop /home/$user_name/.local/share/mime/packages/cisco-pk*.xml
-      sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop
-      sudo update-mime-database /usr/share/mime
-      sudo gtk-update-icon-cache -t --force /usr/share/icons
+# ─── Install system dependencies (PT 9 — AppImage) ───────────────────────────
+install_deps() {
+    echo -e "${Cyan}${Bold}Installing dependencies...${Color_Off}"
+    local packages="binutils fuse fuse-libs qt5-qttools"
 
-      sudo rm -f /usr/local/bin/packettracer
+    if is_atomic; then
+        echo -e "${Yellow}${Bold}Detected Fedora Atomic / Bazzite — using rpm-ostree${Color_Off}"
+        sudo ostree config set core.min-free-space-percent 0
+        sudo rpm-ostree install --idempotent -y $packages
+        sudo ostree config set core.min-free-space-percent 3
+        NEEDS_REBOOT=true
+        echo -e "\n${Yellow}${Bold}⚠ Dependencies staged via rpm-ostree — a reboot will be required.${Color_Off}"
+    else
+        echo -e "${Green}Detected standard Fedora — using dnf${Color_Off}"
+        sudo dnf install -y $packages
     fi
-    echo "Cisco Packet Tracer was uninstalled."
-    sleep 3
 }
 
-locate_installers () {
-  # Find Cisco Packet Tracer installer
-  localized_installers=()
-  selected_installer=''
+# ─── Create /usr/local/bin/packettracer launcher ──────────────────────────────
+create_launcher() {
+    sudo rm -f /usr/local/bin/packettracer
+    sudo mkdir -p /usr/local/bin
 
-  echo -e "${Green}${Bold}Searching for installers in user home...${Color_Off}\n"
-  c=1
-  for installer in $(find $installer_search_path -type f -name "Cisco*Packet*.deb" -o -name "Packet*Tracer*.deb" -o -name "CiscoPacketTracer_900_Ubuntu_64bit.deb"); do
-    localized_installers[$c]=$installer
-    ((c++))
-  done
+    if is_atomic; then
+        sudo tee /usr/local/bin/packettracer > /dev/null <<'WRAPPER'
+#!/bin/bash
+APPIMAGE_EXTRACT_AND_RUN=1 exec /opt/pt/packettracer.AppImage "$@"
+WRAPPER
+    else
+        sudo tee /usr/local/bin/packettracer > /dev/null <<'WRAPPER'
+#!/bin/bash
+exec /opt/pt/packettracer.AppImage "$@"
+WRAPPER
+    fi
 
-  clear
-
-  if [[ -z "${localized_installers[@]}" ]]; then
-    echo -e "\n${Red}${Bold}Packet Tracer installer not found in ${installer_search_path}."
-    echo -e "Expected filename pattern: ${Bold}CiscoPacketTracer_<version>_Ubuntu_64bit.deb"
-    echo -e "For example: ${Bold}CiscoPacketTracer_900_Ubuntu_64bit.deb${Color_Off}\n"
-    echo -e "You can download the installer from ${Cyan}https://www.netacad.com/portal/resources/packet-tracer${Color_Off} \
-  or ${Cyan}https://skillsforall.com/resources/lab-downloads${Color_Off} (login required)."
-    exit 1
-  elif [ "${#localized_installers[@]}" -eq 1 ]; then
-    selected_installer="${localized_installers[1]}"
-  else
-
-    echo -e "${Red}${Bold}Press CTRL + C to cancel installation.${Color_Off}\n"
-    echo -e "${Cyan}${Bold}$((c-1)) installers of Cisco Packet Tracer was founded:${Color_Off}\n"
-
-    PS3="Select a installer to use: "
-
-    select installer in ${localized_installers[@]}
-    do
-      selected_installer=$installer
-      break
-    done
-  fi
-
-  echo -e "\n${Bold}Selected installer: ${Red}${Bold}$selected_installer ${Color_Off}\n"
-
-  sleep 3
-  echo "Removing old version of Packet Tracer from /opt/pt"
-  uninstall
-  install
+    sudo chmod +x /usr/local/bin/packettracer
 }
 
+# ─── Install PT 9 (AppImage-based) ───────────────────────────────────────────
+install() {
+    echo -e "${Cyan}${Bold}Extracting files...${Color_Off}"
+
+    install_deps
+
+    local tmpdir
+    tmpdir=$(mktemp -d)
+    trap "rm -rf '$tmpdir'" EXIT
+
+    ar -x "$selected_installer" --output="$tmpdir"
+    tar -xf "$tmpdir/control.tar.xz" --directory="$tmpdir"
+    tar -xf "$tmpdir/data.tar.xz"    --directory="$tmpdir"
+
+    sudo cp -r "$tmpdir/opt" /
+    mkdir -p "/home/$user_name/.local/share/applications"
+    create_launcher
+
+    sudo bash "$tmpdir/postinst" 2>/dev/null || true
+    sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop 2>/dev/null || true
+    sudo update-mime-database /usr/share/mime   2>/dev/null || true
+    sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true
+
+    if [ "$NEEDS_REBOOT" = false ]; then
+        /usr/local/bin/packettracer --pt-activate || true
+    fi
+
+    echo -e "\n${Green}${Bold}✓ Cisco Packet Tracer installed successfully!${Color_Off}"
+
+    if [ "$NEEDS_REBOOT" = true ]; then
+        echo -e "\n${Yellow}${Bold}⚠ A reboot is required to apply rpm-ostree changes.${Color_Off}"
+        echo -e "After reboot, activate your license with:"
+        echo -e "  ${Bold}packettracer --pt-activate${Color_Off}"
+        echo -e "Then launch with:"
+        echo -e "  ${Bold}packettracer${Color_Off}\n"
+        read -rp "Reboot now? [y/N] " choice
+        [[ "$choice" =~ ^[Yy]$ ]] && sudo systemctl reboot
+    fi
+}
+
+# ─── Install old PT (7.x / 8.x — requires system Qt5 libs) ──────────────────
+install_old_pt() {
+    echo -e "${Cyan}${Bold}Installing dependencies for PT 7.x/8.x...${Color_Off}"
+
+    if is_atomic; then
+        echo -e "${Red}${Bold}⚠ Old PT versions (7.x/8.x) are not supported on Fedora Atomic/Bazzite.${Color_Off}"
+        echo -e "Please use Packet Tracer 9.x on this system."
+        exit 1
+    fi
+
+    sudo dnf -y install binutils \
+        qt5-qt{multimedia,webengine,networkauth,websockets,webchannel,script,location,svg,speech}
+
+    echo -e "${Cyan}${Bold}Extracting files...${Color_Off}"
+
+    local tmpdir
+    tmpdir=$(mktemp -d)
+    trap "rm -rf '$tmpdir'" EXIT
+
+    ar -x "$selected_installer" --output="$tmpdir"
+    tar -xf "$tmpdir/control.tar.xz" --directory="$tmpdir"
+    tar -xf "$tmpdir/data.tar.xz"    --directory="$tmpdir"
+
+    sudo cp -r "$tmpdir/usr" / 2>/dev/null || true
+    sudo cp -r "$tmpdir/opt" /
+
+    sudo sed -i 's/sudo xdg-mime/sudo -u $SUDO_USER xdg-mime/'                               "$tmpdir/postinst"
+    sudo sed -i 's/sudo gtk-update-icon-cache --force/sudo gtk-update-icon-cache -t --force/' "$tmpdir/postinst"
+    sudo bash "$tmpdir/postinst"
+    sudo sed -i 's/packettracer/packettracer --no-sandbox/' /usr/share/applications/cisco-pt*.desktop
+
+    echo -e "\n${Green}${Bold}✓ Cisco Packet Tracer installed successfully!${Color_Off}"
+}
+
+# ─── Uninstall ────────────────────────────────────────────────────────────────
+uninstall() {
+    if [ -e /opt/pt ]; then
+        echo -e "${Cyan}Uninstalling Cisco Packet Tracer...${Color_Off}"
+        /usr/local/bin/packettracer --pt-deactivate 2>/dev/null || true
+        sudo rm -rf \
+            /opt/pt \
+            /usr/local/share/applications/CiscoPacketTracer*.desktop \
+            "/home/$user_name/.local/share/applications/CiscoPacketTracer*.desktop" \
+            "/home/$user_name/.local/share/mime/packages/cisco-pk*.xml"
+        sudo xdg-desktop-menu uninstall /usr/share/applications/cisco-pt*.desktop 2>/dev/null || true
+        sudo update-mime-database /usr/share/mime   2>/dev/null || true
+        sudo gtk-update-icon-cache -t --force /usr/share/icons 2>/dev/null || true
+        sudo rm -f /usr/local/bin/packettracer
+    fi
+    echo -e "${Green}Cisco Packet Tracer was uninstalled.${Color_Off}"
+    sleep 2
+}
+
+# ─── Find and select installer ────────────────────────────────────────────────
+locate_installers() {
+    declare -a localized_installers=()
+
+    echo -e "${Green}${Bold}Searching for installers in ${installer_search_path}...${Color_Off}\n"
+
+    local c=1
+    while IFS= read -r installer; do
+        localized_installers[$c]="$installer"
+        ((c++))
+    done < <(find "$installer_search_path" -type f \
+        \( -name "Cisco*Packet*.deb" -o -name "Packet*Tracer*.deb" \) 2>/dev/null | sort)
+
+    clear
+
+    if [[ ${#localized_installers[@]} -eq 0 ]]; then
+        echo -e "\n${Red}${Bold}No Packet Tracer installer found in ${installer_search_path}.${Color_Off}"
+        echo -e "Expected filename: ${Bold}CiscoPacketTracer_<version>_Ubuntu_64bit.deb${Color_Off}"
+        echo -e "Download from: ${Cyan}https://www.netacad.com/portal/resources/packet-tracer${Color_Off}"
+        exit 1
+    elif [[ ${#localized_installers[@]} -eq 1 ]]; then
+        selected_installer="${localized_installers[1]}"
+        echo -e "${Bold}Found installer: ${Green}$selected_installer${Color_Off}\n"
+        sleep 2
+    else
+        echo -e "${Red}${Bold}Press CTRL + C to cancel.${Color_Off}\n"
+        echo -e "${Cyan}${Bold}${#localized_installers[@]} installers found:${Color_Off}\n"
+        PS3=$'\nSelect an installer to use: '
+        select installer in "${localized_installers[@]}"; do
+            selected_installer="$installer"
+            break
+        done
+    fi
+
+    echo -e "\n${Bold}Selected installer: ${Red}$selected_installer${Color_Off}\n"
+    sleep 2
+
+    echo "Removing old version of Packet Tracer from /opt/pt"
+    uninstall
+
+    if [[ $selected_installer =~ _9[0-9][0-9]_ ]] || [[ $selected_installer =~ 900 ]]; then
+        install        # PT 9.x — AppImage, supports Atomic/Bazzite
+    else
+        install_old_pt # PT 7.x/8.x — requires system Qt5 libs
+    fi
+}
+
+# ─── Entry point ──────────────────────────────────────────────────────────────
 case "${1:-}" in
     -h | --help)
         echo "$USAGE_MESSAGE"
         exit 0
-    ;;
-
+        ;;
     -d | --directory)
-        installer_search_path="$2"
-        echo -e "A directory was especified for search the installer: ${Bold}$installer_search_path${Color_Off}"
-        sleep 3
+        installer_search_path="${2:?'--directory requires a path argument'}"
+        echo -e "Searching in: ${Bold}${installer_search_path}${Color_Off}"
+        sleep 2
         locate_installers
-    ;;
-
+        ;;
     --uninstall)
         uninstall
-    ;;
-
+        ;;
+    *)
+        locate_installers
+        ;;
 esac
-
-if [ "${1:-}" = "" ]
-then locate_installers
-fi
