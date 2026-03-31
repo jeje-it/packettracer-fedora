@@ -245,9 +245,13 @@ locate_installers() {
         echo -e "${Yellow}${Bold}Packet Tracer is already installed.${Color_Off}"
         echo "  1) Update only (keeps activation and settings)"
         echo "  2) Full reinstall (loses activation)"
-        read -rp "Choice [1/2]: " choice
+        echo "  3) Uninstall"
+        echo "  4) Exit"
+        read -rp "Choice [1/2/3/4]: " choice
         case "$choice" in
             2) uninstall; install ;;
+            3) uninstall ;;
+            4) exit 0 ;;
             *) update ;;
         esac
     elif [[ "$selected_installer" =~ _9[0-9][0-9]_ ]] || [[ "$selected_installer" =~ 900 ]]; then
